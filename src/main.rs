@@ -41,6 +41,11 @@ async fn main() -> std::io::Result<()> {
                     .service(handlers::todos::create_todo)
                     .service(handlers::todos::update_todo)
                     .service(handlers::todos::delete_todo)
+                    .service(handlers::people::get_people)
+                    .service(handlers::people::create_person)
+                    .service(handlers::grievances::create_grievance)
+                    .service(handlers::grievances::get_all_grievances)
+                    .service(handlers::grievances::get_grievances_by_person)
             )
     })
     .bind(("127.0.0.1", 7878))?
