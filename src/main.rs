@@ -5,7 +5,6 @@ mod handlers;
 
 use actix_web::{web, App, HttpServer};
 use sqlx::sqlite::SqlitePoolOptions;
-use std::env;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {

@@ -1,8 +1,7 @@
 use actix_web::{get, post, web, HttpResponse, Responder, Error};
 use sqlx::{Pool, Sqlite};
-use crate::models::{Grievance, CreateGrievanceRequest, Person}; // Add Person here
+use crate::models::{Grievance, CreateGrievanceRequest}; // Add Person here
 use crate::auth::Claims;
-use serde::Serialize;
 
 #[post("/grievances")]
 pub async fn create_grievance(
@@ -61,13 +60,6 @@ pub async fn get_grievances_by_person(
     .map_err(|_| actix_web::error::ErrorInternalServerError("Query Error"))?;
 
     Ok(HttpResponse::Ok().json(grievances))
-}
-
-#[derive(Serialize)]
-pub struct GrievanceWithPeople {
-    #[serde(flatten)]
-    pub grievance: Grievance,
-    pub associated_people: Vec<String>,
 }
 
 #[get("/grievances")]
