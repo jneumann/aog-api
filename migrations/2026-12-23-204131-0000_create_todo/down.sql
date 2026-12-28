@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS grievance_people;
+DROP TABLE IF EXISTS grievances;
+DROP TABLE IF EXISTS people;
+DROP TABLE IF EXISTS todos;
+DROP TABLE IF EXISTS users;

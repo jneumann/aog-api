@@ -17,7 +17,7 @@ pub fn create_jwt(id: i64, username: &str) -> String {
     let exp = Utc::now() + Duration::hours(24);
     let claims = Claims {
         sub: username.to_string(),
-        id,
+        id: id.into(),
         exp: exp.timestamp() as usize,
     };
     encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET)).unwrap()

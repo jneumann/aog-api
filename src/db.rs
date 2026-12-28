@@ -1,50 +1,46 @@
-use sqlx::{Pool, Sqlite};
+use diesel::connection::SimpleConnection;
+use diesel::r2d2::{self, ConnectionManager, CustomizeConnection, Pool};
+use diesel::sqlite::SqliteConnection;
+use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
+use diesel::Connection;
+use std::error::Error;
+use std::env;
+use dotenv::dotenv;
 
-pub async fn init_db(pool: &Pool<Sqlite>) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL
-        );"
-    ).execute(pool).await?;
+pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS todos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            completed BOOLEAN NOT NULL DEFAULT 0,
-            FOREIGN KEY (owner_id) REFERENCES users(id)
-        );"
-    ).execute(pool).await?;
+pub type DbPool = Pool<ConnectionManager<SqliteConnection>>;
 
-    sqlx::query("CREATE TABLE IF NOT EXISTS people (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_id INTEGER NOT NULL,
-            name TEXT NOT NULL,
-            FOREIGN KEY (owner_id) REFERENCES users(id)
-        );").execute(pool).await?;
+#[derive(Debug)]
+struct SqliteSetup;
 
-    sqlx::query("CREATE TABLE IF NOT EXISTS grievances (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        owner_id INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL,
-        completed BOOLEAN NOT NULL DEFAULT 0,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (owner_id) REFERENCES users(id)
-    );").execute(pool).await?;
+impl CustomizeConnection<SqliteConnection, r2d2::Error> for SqliteSetup {
+    fn on_acquire(&self, conn: &mut SqliteConnection) -> Result<(), r2d2::Error> {
+        // sqlx enables foreign keys by default; Diesel does not.
+        conn.batch_execute("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")
+            .map_err(r2d2::Error::QueryError)
+    }
+}
 
-    // Junction table for Many-to-Many
-    sqlx::query("CREATE TABLE IF NOT EXISTS grievance_people (
-        grievance_id INTEGER NOT NULL,
-        person_id INTEGER NOT NULL,
-        PRIMARY KEY (grievance_id, person_id),
-        FOREIGN KEY (grievance_id) REFERENCES grievances(id) ON DELETE CASCADE,
-        FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE CASCADE
-    );").execute(pool).await?;
+/// `database_url` is a file path such as "app.db", without a "sqlite:" prefix.
+pub fn create_pool(database_url: &str) -> Result<DbPool, Box<dyn Error + Send + Sync>> {
+    let manager = ConnectionManager::<SqliteConnection>::new(database_url);
+    let pool = Pool::builder()
+        .connection_customizer(Box::new(SqliteSetup))
+        .build(manager)?;
+    Ok(pool)
+}
 
+pub fn init_db(pool: &DbPool) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let mut conn = pool.get()?;
+    conn.run_pending_migrations(MIGRATIONS)?;
     Ok(())
+}
+
+pub fn establish_connection() -> SqliteConnection {
+    dotenv().ok();
+
+    let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    SqliteConnection::establish(&database_url)
+        .unwrap_or_else(|_| panic!("Error connecting to {}", database_url))
 }
