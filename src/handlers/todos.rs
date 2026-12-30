@@ -1,15 +1,13 @@
 use actix_web::{delete, get, post, put, web, HttpResponse, Responder, Error};
 use actix_web::error::ErrorInternalServerError;
-use sqlx::{Pool, Sqlite};
 use crate::models::{ CreateTodoRequest, UpdateTodoRequest };
-use crate::models::db::{Todo};
-use crate::db::{DbPool};
+use crate::models::db::Todo;
+use crate::db::DbPool;
 use crate::auth::Claims;
 use crate::schema::todos;
 use crate::schema::todos::table;
 use diesel::prelude::*;
 use diesel::r2d2::PoolError;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 
 #[get("/")]
 pub async fn get_todos(

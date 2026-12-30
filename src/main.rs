@@ -34,14 +34,14 @@ async fn main() -> std::io::Result<()> {
             .service(handlers::auth::register)
             .service(handlers::auth::login)
             // Protected routes
-            //.service(
-            //    web::scope("/aog")
-            //        .service(handlers::people::get_people)
-            //        .service(handlers::people::create_person)
-            //        .service(handlers::grievances::create_grievance)
-            //        .service(handlers::grievances::get_all_grievances)
-            //        .service(handlers::grievances::get_grievances_by_person)
-            //)
+            .service(
+                web::scope("/aog")
+                    .service(handlers::people::get_people)
+                    .service(handlers::people::create_person)
+                    .service(handlers::grievances::create_grievance)
+                    .service(handlers::grievances::get_all_grievances)
+                    .service(handlers::grievances::get_grievances_by_person)
+            )
             .service(
                 web::scope("/todo")
                     .service(handlers::todos::get_todos)

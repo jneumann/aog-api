@@ -92,5 +92,3 @@ curl -X POST http://127.0.0.1:7878/api/grievances \
     "description": "Took the lasagna from the breakroom fridge.",
     "person_ids": [1, 4]
   }'
-
-Is there anything specific you'd like to add to the README, like a "Future Roadmap" section or deployment instructions for Docker?

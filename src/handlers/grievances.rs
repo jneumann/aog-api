@@ -1,41 +1,59 @@
 use actix_web::{get, post, web, HttpResponse, Responder, Error};
-use sqlx::{Pool, Sqlite};
-use crate::models::{Grievance, CreateGrievanceRequest}; // Add Person here
+use actix_web::error::ErrorInternalServerError;
+use crate::models::CreateGrievanceRequest;
+use crate::models::db::Grievance;
 use crate::auth::Claims;
+use crate::db::DbPool;
+use crate::schema::{ grievance_people, grievances, people };
+use diesel::prelude::*;
+use diesel::sql_types::BigInt;
+use std::collections::HashMap;
 
 #[post("/grievances")]
 pub async fn create_grievance(
     claims: Claims,
     req: web::Json<CreateGrievanceRequest>,
-    pool: web::Data<Pool<Sqlite>>,
+    pool: web::Data<DbPool>,
 ) -> Result<impl Responder, Error> {
-    let mut tx = pool.begin().await.map_err(|_| actix_web::error::ErrorInternalServerError("Tx Error"))?;
+    let grievance_id = web::block(move || {
+        let mut conn = pool.get()?;
 
-    // 1. Insert the Grievance
-    let res = sqlx::query("INSERT INTO grievances (owner_id, title, description) VALUES (?, ?, ?)")
-        .bind(claims.id)
-        .bind(&req.title)
-        .bind(&req.description)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| actix_web::error::ErrorInternalServerError("Failed to create grievance"))?;
+        let id = conn.transaction::<i64, diesel::result::Error, _>(|conn| {
+            // 1. Insert the grievance
+            let grievance_id: i64 = diesel::insert_into(grievances::table)
+                .values((
+                    grievances::owner_id.eq(claims.id),
+                    grievances::title.eq(&req.title),
+                    grievances::description.eq(&req.description),
+                ))
+                .returning(grievances::id)
+                .get_result(conn)?;
 
-    let grievance_id = res.last_insert_rowid();
+            // 2. Link only the people that belong to this user
+            for person_id in &req.person_ids {
+                people::table
+                    .filter(people::id.eq(person_id))
+                    .filter(people::owner_id.eq(claims.id))
+                    .select((grievance_id.into_sql::<BigInt>(), people::id))
+                    .insert_into(grievance_people::table)
+                    .into_columns((
+                        grievance_people::grievance_id,
+                        grievance_people::person_id,
+                    ))
+                    .execute(conn)?;
+            }
 
-    // 2. Link People in the Junction Table
-    for person_id in &req.person_ids {
-        // We verify the person belongs to the user before linking
-        sqlx::query("INSERT INTO grievance_people (grievance_id, person_id) 
-                     SELECT ?, id FROM people WHERE id = ? AND owner_id = ?")
-            .bind(grievance_id)
-            .bind(person_id)
-            .bind(claims.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| actix_web::error::ErrorInternalServerError("Failed to link person"))?;
-    }
+            Ok(grievance_id)
+        })?;
 
-    tx.commit().await.map_err(|_| actix_web::error::ErrorInternalServerError("Commit Error"))?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id)
+    })
+    .await?
+    .map_err(|e| {
+        eprintln!("DB Error: {e:?}");
+        ErrorInternalServerError("Failed to create grievance")
+    })?;
+
     Ok(HttpResponse::Created().json(serde_json::json!({ "id": grievance_id })))
 }
 
@@ -43,21 +61,27 @@ pub async fn create_grievance(
 pub async fn get_grievances_by_person(
     claims: Claims,
     path: web::Path<i64>,
-    pool: web::Data<Pool<Sqlite>>,
+    pool: web::Data<DbPool>,
 ) -> Result<impl Responder, Error> {
     let person_id = path.into_inner();
 
-    // Join through the junction table to find grievances for a specific person
-    let grievances = sqlx::query_as::<_, Grievance>(
-        "SELECT g.* FROM grievances g
-         JOIN grievance_people gp ON g.id = gp.grievance_id
-         WHERE gp.person_id = ? AND g.owner_id = ?"
-    )
-    .bind(person_id)
-    .bind(claims.id)
-    .fetch_all(pool.get_ref())
-    .await
-    .map_err(|_| actix_web::error::ErrorInternalServerError("Query Error"))?;
+    let grievances = web::block(move || {
+        let mut conn = pool.get()?;
+
+        let rows = grievances::table
+            .inner_join(grievance_people::table)
+            .filter(grievance_people::person_id.eq(person_id))
+            .filter(grievances::owner_id.eq(claims.id))
+            .select(Grievance::as_select())
+            .load(&mut conn)?;
+
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(rows)
+    })
+    .await?
+    .map_err(|e| {
+        eprintln!("DB Error: {e:?}");
+        ErrorInternalServerError("Query Error")
+    })?;
 
     Ok(HttpResponse::Ok().json(grievances))
 }
@@ -65,46 +89,56 @@ pub async fn get_grievances_by_person(
 #[get("/grievances")]
 pub async fn get_all_grievances(
     claims: Claims,
-    pool: web::Data<Pool<Sqlite>>,
+    pool: web::Data<DbPool>,
 ) -> Result<impl Responder, Error> {
-    // We use a manual string query here to avoid the compile-time check
-    let rows = sqlx::query(
-        r#"
-        SELECT g.id, g.title, g.description, g.completed, g.created_at, g.updated_at, 
-               GROUP_CONCAT(p.name, ', ') as people_names
-        FROM grievances g
-        LEFT JOIN grievance_people gp ON g.id = gp.grievance_id
-        LEFT JOIN people p ON gp.person_id = p.id
-        WHERE g.owner_id = ?
-        GROUP BY g.id
-        "#
-    )
-    .bind(claims.id)
-    .fetch_all(pool.get_ref())
-    .await
-    .map_err(|e| {
-        eprintln!("Database Error: {:?}", e);
-        actix_web::error::ErrorInternalServerError("DB Error")
-    })?;
+    let result = web::block(move || {
+        let mut conn = pool.get()?;
 
-    // Map the manual rows to JSON
-    let result: Vec<serde_json::Value> = rows.into_iter().map(|row| {
-        use sqlx::Row;
-        let names: Option<String> = row.get("people_names");
-        
-        serde_json::json!({
-            "id": row.get::<i64, _>("id"),
-            "title": row.get::<String, _>("title"),
-            "description": row.get::<String, _>("description"),
-            "completed": row.get::<bool, _>("completed"),
-            "created_at": row.get::<chrono::NaiveDateTime, _>("created_at"),
-            "updated_at": row.get::<chrono::NaiveDateTime, _>("updated_at"),
-            "people": names.unwrap_or_default()
-                .split(", ")
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<&str>>()
-        })
-    }).collect();
+        // One transaction, so both queries see the same data
+        let (rows, links) = conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let rows: Vec<Grievance> = grievances::table
+                .filter(grievances::owner_id.eq(claims.id))
+                .order(grievances::id)
+                .select(Grievance::as_select())
+                .load(conn)?;
+
+            let links: Vec<(i64, String)> = grievance_people::table
+                .inner_join(grievances::table)
+                .inner_join(people::table)
+                .filter(grievances::owner_id.eq(claims.id))
+                .select((grievance_people::grievance_id, people::name))
+                .load(conn)?;
+
+            Ok((rows, links))
+        })?;
+
+        let mut names: HashMap<i64, Vec<String>> = HashMap::new();
+        for (grievance_id, name) in links {
+            names.entry(grievance_id).or_default().push(name);
+        }
+
+        let result: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|g| {
+                serde_json::json!({
+                    "id": g.id,
+                    "title": g.title,
+                    "description": g.description,
+                    "completed": g.completed,
+                    "created_at": g.created_at,
+                    "updated_at": g.updated_at,
+                    "people": names.remove(&g.id).unwrap_or_default()
+                })
+            })
+            .collect();
+
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(result)
+    })
+    .await?
+    .map_err(|e| {
+        eprintln!("Database Error: {e:?}");
+        ErrorInternalServerError("DB Error")
+    })?;
 
     Ok(HttpResponse::Ok().json(result))
 }
